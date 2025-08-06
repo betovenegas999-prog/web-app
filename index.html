@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Detector de Gato 3D</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 20px;
+            text-align: center;
+            background-color: #000;
+        }
+        h1 {
+            color: #00f7ff;
+        }
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+        }
+        #cameraContainer {
+            position: relative;
+            margin: 20px auto;
+            width: 100%;
+            max-width: 640px;
+        }
+        #video {
+            width: 100%;
+            border: 3px solid #00b3ff;
+            border-radius: 8px;
+            display: block;
+        }
+        #canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        #sketchfabContainer {
+            display: none;
+            width: 100%;
+            height: 480px;
+            margin: 20px auto;
+            border: 3px solid #ffffff;
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        #status {
+            padding: 15px;
+            margin: 15px 0;
+            background: rgb(0, 0, 0);
+            border-radius: 8px;
+            box-shadow: 0 2px 5px rgba(255, 255, 255, 0.1);
+        }
+        .detected {
+            background: #4CAF50 !important;
+            color: white;
+            animation: pulse 1.5s infinite;
+        }
+        button {
+            background: #5f00d4;
+            color: #fff;
+            border: none;
+            padding: 12px 25px;
+            font-size: 16px;
+            border-radius: 8px;
+            cursor: pointer;
+            margin: 10px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+            transition: all 0.3s;
+        }
+        button:hover {
+            background: #4b00b3;
+            transform: translateY(-2px);
+        }
+        #toggleCam {
+            background: #333;
+            display: none;
+        }
+        .loading {
+            color: #ffffff;
+            font-weight: bold;
+        }
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+            100% { transform: scale(1); }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Detector de Gato 3D</h1>
+        <p>Apunta con la cámara al gato 🐱</p>
+        
+        <button id="startBtn">Iniciar Cámara Trasera</button>
+        <button id="toggleCam">Cambiar a Cámara Frontal</button>
+        <div id="status" class="loading">Presiona "Iniciar Cámara Trasera" para comenzar</div>
+        
+        <div id="cameraContainer">
+            <video id="video" autoplay playsinline muted></video>
+            <canvas id="canvas"></canvas>
+        </div>
+        
+        <div id="sketchfabContainer">
+            <iframe id="sketchfabModel" title="3D Cat" frameborder="0" allowfullscreen mozallowfullscreen="true" 
+            webkitallowfullscreen="true" allow="autoplay; fullscreen; xr-spatial-tracking" xr-spatial-tracking 
+            execution-while-out-of-viewport execution-while-not-rendered web-share 
+            src="https://sketchfab.com/models/80eac45f744c4f74917ae1d8999e7fd3/embed" style="width:100%;height:100%;"></iframe>
+        </div>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const statusDiv = document.getElementById('status');
+        const startBtn = document.getElementById('startBtn');
+        const toggleBtn = document.getElementById('toggleCam');
+        const cameraContainer = document.getElementById('cameraContainer');
+        const sketchfabContainer = document.getElementById('sketchfabContainer');
+
+        let currentStream = null;
+        let isUsingFrontCamera = false;
+        let detectionInterval;
+        let isDetected = false;
+
+        async function startCamera(front = false) {
+            stopCamera();
+            try {
+                statusDiv.textContent = "Activando cámara...";
+                statusDiv.className = "loading";
+
+                const constraints = {
+                    video: {
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 },
+                        facingMode: front ? "user" : { exact: "environment" }
+                    }
+                };
+
+                const stream = await navigator.mediaDevices.getUserMedia(constraints);
+                currentStream = stream;
+                video.srcObject = stream;
+                isUsingFrontCamera = front;
+                toggleBtn.style.display = 'inline-block';
+
+                video.onloadedmetadata = () => {
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                    initializeDetection();
+                };
+            } catch (error) {
+                console.error("Error al acceder a la cámara:", error);
+                statusDiv.textContent = "Error: " + error.message;
+                if (!front && error.message.includes('environment')) {
+                    statusDiv.textContent += ". Intentando con cámara frontal...";
+                    setTimeout(() => startCamera(true), 1000);
+                }
+            }
+        }
+
+        async function initializeDetection() {
+            statusDiv.textContent = "Cargando modelo de IA...";
+            try {
+                const model = await cocoSsd.load();
+                statusDiv.textContent = "Listo. Apunta la cámara a un gato";
+                statusDiv.className = "";
+                detectionInterval = setInterval(() => detectCat(model), 300);
+            } catch (error) {
+                statusDiv.textContent = "Error cargando modelo: " + error.message;
+            }
+        }
+
+        async function detectCat(model) {
+            try {
+                const predictions = await model.detect(video);
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                let foundCat = false;
+                predictions.forEach(pred => {
+                    if (pred.class === 'cat' && pred.score > 0.6) {
+                        foundCat = true;
+                        drawDetectionBox(pred, '#FF00FF', 'Gato');
+                    }
+                });
+
+                if (foundCat && !isDetected) {
+                    isDetected = true;
+                    statusDiv.textContent = "¡Gato detectado!";
+                    statusDiv.className = "detected";
+                    showSketchfabModel();
+                } else if (!foundCat && isDetected) {
+                    isDetected = false;
+                    statusDiv.textContent = "Buscando gato...";
+                    statusDiv.className = "";
+                    hideSketchfabModel();
+                }
+            } catch (error) {
+                console.log("Error en detección:", error);
+            }
+        }
+
+        function drawDetectionBox(prediction, color, label) {
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 4;
+            ctx.strokeRect(...prediction.bbox);
+
+            ctx.fillStyle = color;
+            ctx.font = 'bold 16px Arial';
+            ctx.fillText(
+                `${label} (${Math.round(prediction.score * 100)}%)`,
+                prediction.bbox[0],
+                prediction.bbox[1] > 10 ? prediction.bbox[1] - 5 : 15
+            );
+        }
+
+        function showSketchfabModel() {
+            sketchfabContainer.style.display = 'block';
+            cameraContainer.style.display = 'none';
+            const iframe = document.getElementById('sketchfabModel');
+            iframe.src = iframe.src;
+        }
+
+        function hideSketchfabModel() {
+            sketchfabContainer.style.display = 'none';
+            cameraContainer.style.display = 'block';
+        }
+
+        function stopCamera() {
+            if (currentStream) {
+                currentStream.getTracks().forEach(track => track.stop());
+                if (detectionInterval) clearInterval(detectionInterval);
+            }
+            isDetected = false;
+            sketchfabContainer.style.display = 'none';
+            cameraContainer.style.display = 'block';
+        }
+
+        startBtn.addEventListener('click', () => startCamera(false));
+        toggleBtn.addEventListener('click', () => startCamera(!isUsingFrontCamera));
+        window.addEventListener('beforeunload', stopCamera);
+    </script>
+</body>
+</html>
